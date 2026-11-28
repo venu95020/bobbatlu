@@ -23,3 +23,5 @@ npm run dev
 On startup, the API creates its tables and creates or updates the configured admin account. The React development server proxies `/api` requests to `http://localhost:3000`.
 
 Available auth endpoints are `POST /api/auth/request-otp`, `POST /api/auth/verify-otp`, `GET /api/auth/me`, and `POST /api/auth/logout`. Health check: `GET /api/health`.
+
+Sales can be paid by cash, UPI, or a split of both. For split payments, `POST /api/store/orders` accepts `paymentMethod: "split"` with `cashAmount` and `upiAmount`; the amounts must both be greater than zero and add up to the bill total. The receipt and reports retain the payment breakdown.

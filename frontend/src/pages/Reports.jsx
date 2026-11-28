@@ -58,9 +58,11 @@ export default function Reports() {
 
   const dailyRows = new Map()
   for (const row of report?.daily || []) {
-    const day = dailyRows.get(row.sale_date) || { cash: { count: 0, total: 0 }, upi: { count: 0, total: 0 } }
-    if (day[row.payment_method]) day[row.payment_method] = { count: row.saleCount, total: row.total }
-    dailyRows.set(row.sale_date, day)
+    dailyRows.set(row.sale_date, {
+      cash: { count: row.cashSaleCount, total: row.cashTotal },
+      upi: { count: row.upiSaleCount, total: row.upiTotal },
+      total: row.total,
+    })
   }
 
   return (
@@ -113,7 +115,7 @@ export default function Reports() {
                   <td className="py-3 pr-4 font-medium text-slate-800">{day}</td>
                   <td className="py-3 pr-4 tabular-nums">{money(values.cash.total)} <span className="text-slate-500">({values.cash.count})</span></td>
                   <td className="py-3 pr-4 tabular-nums">{money(values.upi.total)} <span className="text-slate-500">({values.upi.count})</span></td>
-                  <td className="py-3 font-semibold tabular-nums">{money(values.cash.total + values.upi.total)}</td>
+                  <td className="py-3 font-semibold tabular-nums">{money(values.total)}</td>
                 </tr>
               ))}
               {!dailyRows.size && <tr><td colSpan="4" className="py-8 text-center text-slate-500">No paid sales in this date range.</td></tr>}
@@ -134,7 +136,11 @@ export default function Reports() {
                   <td className="py-3 pr-4 font-medium text-slate-800">{bill.bill_no}</td>
                   <td className="whitespace-nowrap py-3 pr-4 text-slate-600">{new Date(bill.created_at).toLocaleString()}</td>
                   <td className="py-3 pr-4">{bill.items.map((item) => `${item.name} × ${item.quantity}`).join(', ')}</td>
-                  <td className="py-3 pr-4 font-medium text-slate-700">{bill.payment_method.toUpperCase()}</td>
+                  <td className="py-3 pr-4 font-medium text-slate-700">
+                    {bill.payment_method === 'split'
+                      ? <>CASH {money(bill.cash_amount)} + UPI {money(bill.upi_amount)}</>
+                      : bill.payment_method.toUpperCase()}
+                  </td>
                   <td className="whitespace-nowrap py-3 text-right font-semibold tabular-nums">{money(bill.total)}</td>
                 </tr>
               ))}

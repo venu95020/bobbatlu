@@ -7,6 +7,8 @@ export default function Sale() {
   const [items, setItems] = useState([])
   const [cart, setCart] = useState([])
   const [paymentMethod, setPaymentMethod] = useState('cash')
+  const [splitCash, setSplitCash] = useState('')
+  const [splitUpi, setSplitUpi] = useState('')
   const [receipt, setReceipt] = useState(null)
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
@@ -46,13 +48,26 @@ export default function Sale() {
   }
 
   const total = cart.reduce((sum, item) => sum + Math.round(Number(item.price) * 100) * item.quantity, 0) / 100
+  const totalCents = Math.round(total * 100)
+  const splitCashCents = Number.isFinite(Number(splitCash)) ? Math.round(Number(splitCash) * 100) : -1
+  const splitUpiCents = Number.isFinite(Number(splitUpi)) ? Math.round(Number(splitUpi) * 100) : -1
+  const splitAmountsUseCents = Math.abs(Number(splitCash) * 100 - splitCashCents) < 0.000001
+    && Math.abs(Number(splitUpi) * 100 - splitUpiCents) < 0.000001
+  const splitPaymentValid = splitCash.trim() !== ''
+    && splitUpi.trim() !== ''
+    && splitCashCents > 0
+    && splitUpiCents > 0
+    && splitAmountsUseCents
+    && splitCashCents + splitUpiCents === totalCents
 
-  async function completeSale(method = paymentMethod) {
+  async function completeSale() {
     setError('')
     setBusy(true)
     try {
       const { data } = await api.post('/store/orders', {
-        paymentMethod: method,
+        paymentMethod,
+        cashAmount: paymentMethod === 'cash' ? total : paymentMethod === 'split' ? splitCashCents / 100 : 0,
+        upiAmount: paymentMethod === 'upi' ? total : paymentMethod === 'split' ? splitUpiCents / 100 : 0,
         items: cart.map((item) => ({ productId: item.id, quantity: item.quantity })),
       })
       setCart([])
@@ -72,6 +87,8 @@ export default function Sale() {
   function startNewSale() {
     setReceipt(null)
     setPaymentMethod('cash')
+    setSplitCash('')
+    setSplitUpi('')
     setError('')
   }
 
@@ -99,7 +116,11 @@ export default function Sale() {
               <p><strong>Invoice:</strong> {receipt.invoice_number ?? receipt.bill_no}</p>
               <p><strong>Date:</strong> {new Date(receipt.created_at).toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata' })}</p>
               <p><strong>Time:</strong> {new Date(receipt.created_at).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Kolkata' })}</p>
-              <p><strong>Payment:</strong> {receipt.payment_method.toUpperCase()}</p>
+              <p><strong>Payment:</strong> {receipt.payment_method === 'split' ? 'CASH + UPI' : receipt.payment_method.toUpperCase()}</p>
+              {receipt.payment_method === 'split' && <>
+                <p><strong>Cash:</strong> {money(receipt.cash_amount)}</p>
+                <p><strong>UPI:</strong> {money(receipt.upi_amount)}</p>
+              </>}
             </div>
           </div>
           <hr className="receipt-rule" />
@@ -157,13 +178,26 @@ export default function Sale() {
             <div className="flex justify-between border-t border-slate-300 py-4 text-lg font-bold"><span>Total</span><span>{money(total)}</span></div>
             <fieldset>
               <legend className="mb-2 text-sm font-semibold text-slate-700">Payment method</legend>
-              <div className="grid grid-cols-2 gap-2">
-                {['cash', 'upi'].map((method) => (
+              <div className="grid grid-cols-3 gap-2">
+                {['cash', 'upi', 'split'].map((method) => (
                   <button key={method} type="button" aria-pressed={paymentMethod === method} disabled={busy} onClick={() => selectPaymentMethod(method)} className={`rounded-md border px-3 py-2.5 font-semibold disabled:opacity-60 ${paymentMethod === method ? 'border-terracotta-700 bg-terracotta-50 text-terracotta-900' : 'border-slate-300 text-slate-600'}`}>{method.toUpperCase()}</button>
                 ))}
               </div>
             </fieldset>
-            <button disabled={!cart.length || busy} onClick={() => completeSale()} className="mt-4 w-full rounded-md bg-terracotta-700 px-4 py-3 font-semibold text-white hover:bg-terracotta-800 disabled:cursor-not-allowed disabled:opacity-50">{busy ? 'Saving sale…' : 'Save & Print'}</button>
+            {paymentMethod === 'split' && <div className="mt-4 space-y-3">
+              <label className="block text-sm font-medium text-slate-700">Cash amount
+                <input type="number" min="0.01" step="0.01" max={total} value={splitCash} onChange={(event) => setSplitCash(event.target.value)} className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-2.5" placeholder="0.00" />
+              </label>
+              <label className="block text-sm font-medium text-slate-700">UPI amount
+                <input type="number" min="0.01" step="0.01" max={total} value={splitUpi} onChange={(event) => setSplitUpi(event.target.value)} className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-2.5" placeholder="0.00" />
+              </label>
+              <p className={`text-sm ${splitPaymentValid ? 'text-emerald-700' : 'text-slate-500'}`} aria-live="polite">
+                {splitPaymentValid
+                  ? `Split total: ${money((splitCashCents + splitUpiCents) / 100)}`
+                  : `Cash and UPI must add up to ${money(total)}.`}
+              </p>
+            </div>}
+            <button disabled={!cart.length || busy || (paymentMethod === 'split' && !splitPaymentValid)} onClick={() => completeSale()} className="mt-4 w-full rounded-md bg-terracotta-700 px-4 py-3 font-semibold text-white hover:bg-terracotta-800 disabled:cursor-not-allowed disabled:opacity-50">{busy ? 'Saving sale…' : 'Save & Print'}</button>
           </aside>
         </div>
       )}

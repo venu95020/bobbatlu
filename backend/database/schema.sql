@@ -38,6 +38,8 @@ CREATE TABLE IF NOT EXISTS orders (
     tax NUMERIC(10, 2) NOT NULL DEFAULT 0,
     total NUMERIC(10, 2) NOT NULL,
     payment_method VARCHAR(255) NOT NULL DEFAULT 'cash',
+    cash_amount NUMERIC(10, 2) NOT NULL DEFAULT 0,
+    upi_amount NUMERIC(10, 2) NOT NULL DEFAULT 0,
     payment_status VARCHAR(255) NOT NULL DEFAULT 'paid',
     razorpay_order_id VARCHAR(255),
     razorpay_payment_id VARCHAR(255),
@@ -66,3 +68,12 @@ CREATE TABLE IF NOT EXISTS order_items (
 );
 
 ALTER TABLE orders ADD COLUMN IF NOT EXISTS razorpay_qr_code_id VARCHAR(255);
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS cash_amount NUMERIC(10, 2) NOT NULL DEFAULT 0;
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS upi_amount NUMERIC(10, 2) NOT NULL DEFAULT 0;
+
+UPDATE orders
+SET cash_amount = CASE WHEN payment_method = 'cash' THEN total ELSE 0 END,
+    upi_amount = CASE WHEN payment_method = 'upi' THEN total ELSE 0 END
+WHERE cash_amount = 0
+  AND upi_amount = 0
+  AND payment_method IN ('cash', 'upi');

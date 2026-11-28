@@ -32,11 +32,59 @@ router.post('/products', async (request, response, next) => {
   }
 })
 
+router.put('/products/:id', async (request, response, next) => {
+  try {
+    const id = String(request.params.id)
+    const name = typeof request.body.name === 'string' ? request.body.name.trim() : ''
+    const price = Number(request.body.price)
+    if (!/^\d+$/.test(id) || !name || name.length > 255 || !Number.isFinite(price) || price <= 0) {
+      return response.status(422).json({ message: 'Enter an item name and a price greater than zero.' })
+    }
+
+    const result = await pool.query(
+      `UPDATE products
+       SET name = $1, price = $2, updated_at = NOW()
+       WHERE id = $3 AND is_active = TRUE
+       RETURNING id, name, price`,
+      [name, price.toFixed(2), id],
+    )
+    if (!result.rowCount) {
+      return response.status(404).json({ message: 'Item not found.' })
+    }
+    return response.json(result.rows[0])
+  } catch (error) {
+    return next(error)
+  }
+})
+
+router.delete('/products/:id', async (request, response, next) => {
+  try {
+    const id = String(request.params.id)
+    if (!/^\d+$/.test(id)) {
+      return response.status(422).json({ message: 'Invalid item ID.' })
+    }
+
+    const result = await pool.query(
+      `UPDATE products
+       SET is_active = FALSE, updated_at = NOW()
+       WHERE id = $1 AND is_active = TRUE
+       RETURNING id, name, price`,
+      [id],
+    )
+    if (!result.rowCount) {
+      return response.status(404).json({ message: 'Item not found.' })
+    }
+    return response.status(204).send()
+  } catch (error) {
+    return next(error)
+  }
+})
+
 router.post('/orders', async (request, response, next) => {
   const items = request.body.items
   const paymentMethod = request.body.paymentMethod
-  if (!Array.isArray(items) || !items.length || !['cash', 'upi'].includes(paymentMethod)) {
-    return response.status(422).json({ message: 'Add items and select Cash or UPI.' })
+  if (!Array.isArray(items) || !items.length || !['cash', 'upi', 'split'].includes(paymentMethod)) {
+    return response.status(422).json({ message: 'Add items and select Cash, UPI, or Split.' })
   }
 
   const quantities = new Map()
@@ -65,6 +113,30 @@ router.post('/orders', async (request, response, next) => {
       return { product, quantity, lineCents: unitCents * quantity }
     })
     const totalCents = lines.reduce((sum, line) => sum + line.lineCents, 0)
+    const cashAmount = Number(request.body.cashAmount)
+    const upiAmount = Number(request.body.upiAmount)
+    const isValidAmount = (amount) => Number.isFinite(amount)
+      && amount >= 0
+      && Math.abs(amount * 100 - Math.round(amount * 100)) < 0.000001
+    let cashCents
+    let upiCents
+
+    if (paymentMethod === 'cash') {
+      cashCents = totalCents
+      upiCents = 0
+    } else if (paymentMethod === 'upi') {
+      cashCents = 0
+      upiCents = totalCents
+    } else {
+      if (!isValidAmount(cashAmount) || !isValidAmount(upiAmount)) {
+        return response.status(422).json({ message: 'Enter valid cash and UPI amounts.' })
+      }
+      cashCents = Math.round(cashAmount * 100)
+      upiCents = Math.round(upiAmount * 100)
+      if (cashCents <= 0 || upiCents <= 0 || cashCents + upiCents !== totalCents) {
+        return response.status(422).json({ message: 'Cash and UPI amounts must both be greater than zero and add up to the bill total.' })
+      }
+    }
 
     await client.query('BEGIN')
     const invoiceSequence = await client.query(
@@ -77,10 +149,18 @@ router.post('/orders', async (request, response, next) => {
     const { sale_date: saleDate, last_number: invoiceNumber } = invoiceSequence.rows[0]
     const billNo = `INV-${saleDate.replaceAll('-', '')}-${invoiceNumber}`
     const orderResult = await client.query(
-      `INSERT INTO orders (bill_no, user_id, subtotal, tax, total, payment_method, payment_status)
-       VALUES ($1, $2, $3, 0, $3, $4, $5)
-       RETURNING id, bill_no, subtotal, total, payment_method, payment_status, created_at`,
-      [billNo, request.user.id, (totalCents / 100).toFixed(2), paymentMethod, 'paid'],
+      `INSERT INTO orders (bill_no, user_id, subtotal, tax, total, payment_method, cash_amount, upi_amount, payment_status)
+       VALUES ($1, $2, $3, 0, $3, $4, $5, $6, $7)
+       RETURNING id, bill_no, subtotal, total, payment_method, cash_amount, upi_amount, payment_status, created_at`,
+      [
+        billNo,
+        request.user.id,
+        (totalCents / 100).toFixed(2),
+        paymentMethod,
+        (cashCents / 100).toFixed(2),
+        (upiCents / 100).toFixed(2),
+        'paid',
+      ],
     )
     const order = orderResult.rows[0]
     for (const line of lines) {
@@ -126,31 +206,36 @@ router.get('/reports', async (request, response, next) => {
     }
 
     const result = await pool.query(
-      `SELECT payment_method,
-              COUNT(*)::int AS sale_count,
-              COALESCE(SUM(total), 0)::numeric(12, 2) AS total
+      `SELECT COUNT(*)::int AS sale_count,
+              COUNT(*) FILTER (WHERE cash_amount > 0)::int AS cash_sale_count,
+              COALESCE(SUM(cash_amount), 0)::numeric(12, 2) AS cash_total,
+              COUNT(*) FILTER (WHERE upi_amount > 0)::int AS upi_sale_count,
+              COALESCE(SUM(upi_amount), 0)::numeric(12, 2) AS upi_total
        FROM orders
        WHERE payment_status = 'paid'
          AND created_at >= ($1::date::timestamp AT TIME ZONE 'Asia/Kolkata')
-         AND created_at < (($2::date + INTERVAL '1 day')::timestamp AT TIME ZONE 'Asia/Kolkata')
-       GROUP BY payment_method`,
+         AND created_at < (($2::date + INTERVAL '1 day')::timestamp AT TIME ZONE 'Asia/Kolkata')`,
       [from, to],
     )
     const dailyResult = await pool.query(
       `SELECT (created_at AT TIME ZONE 'Asia/Kolkata')::date::text AS sale_date,
-              payment_method,
               COUNT(*)::int AS sale_count,
+              COUNT(*) FILTER (WHERE cash_amount > 0)::int AS cash_sale_count,
+              COALESCE(SUM(cash_amount), 0)::numeric(12, 2) AS cash_total,
+              COUNT(*) FILTER (WHERE upi_amount > 0)::int AS upi_sale_count,
+              COALESCE(SUM(upi_amount), 0)::numeric(12, 2) AS upi_total,
               COALESCE(SUM(total), 0)::numeric(12, 2) AS total
        FROM orders
        WHERE payment_status = 'paid'
          AND created_at >= ($1::date::timestamp AT TIME ZONE 'Asia/Kolkata')
          AND created_at < (($2::date + INTERVAL '1 day')::timestamp AT TIME ZONE 'Asia/Kolkata')
-       GROUP BY sale_date, payment_method
-       ORDER BY sale_date, payment_method`,
+       GROUP BY sale_date
+       ORDER BY sale_date`,
       [from, to],
     )
     const billsResult = await pool.query(
-      `SELECT orders.id, orders.bill_no, orders.created_at, orders.payment_method, orders.total,
+      `SELECT orders.id, orders.bill_no, orders.created_at, orders.payment_method,
+              orders.cash_amount, orders.upi_amount, orders.total,
               COALESCE(
                 json_agg(json_build_object(
                   'name', order_items.name,
@@ -168,20 +253,32 @@ router.get('/reports', async (request, response, next) => {
        ORDER BY orders.created_at DESC, orders.id DESC`,
       [from, to],
     )
-    const summary = { cash: { saleCount: 0, total: 0 }, upi: { saleCount: 0, total: 0 } }
-    for (const row of result.rows) {
-      if (summary[row.payment_method]) {
-        summary[row.payment_method] = { saleCount: row.sale_count, total: Number(row.total) }
-      }
+    const totals = result.rows[0]
+    const summary = {
+      cash: { saleCount: totals.cash_sale_count, total: Number(totals.cash_total) },
+      upi: { saleCount: totals.upi_sale_count, total: Number(totals.upi_total) },
     }
     return response.json({
       from,
       to,
       summary,
       totalSales: summary.cash.total + summary.upi.total,
-      saleCount: summary.cash.saleCount + summary.upi.saleCount,
-      daily: dailyResult.rows.map((row) => ({ ...row, saleCount: row.sale_count, total: Number(row.total) })),
-      bills: billsResult.rows.map((row) => ({ ...row, total: Number(row.total) })),
+      saleCount: totals.sale_count,
+      daily: dailyResult.rows.map((row) => ({
+        sale_date: row.sale_date,
+        saleCount: row.sale_count,
+        cashSaleCount: row.cash_sale_count,
+        cashTotal: Number(row.cash_total),
+        upiSaleCount: row.upi_sale_count,
+        upiTotal: Number(row.upi_total),
+        total: Number(row.total),
+      })),
+      bills: billsResult.rows.map((row) => ({
+        ...row,
+        cash_amount: Number(row.cash_amount),
+        upi_amount: Number(row.upi_amount),
+        total: Number(row.total),
+      })),
     })
   } catch (error) {
     return next(error)
