@@ -1,7 +1,9 @@
 import { useEffect, useState } from 'react'
+import { QRCodeSVG } from 'qrcode.react'
 import api from '../api'
 
 const money = (amount) => `₹${Number(amount).toFixed(2)}`
+const upiId = import.meta.env.VITE_UPI_ID?.trim()
 
 export default function Sale() {
   const [items, setItems] = useState([])
@@ -59,6 +61,11 @@ export default function Sale() {
     && splitUpiCents > 0
     && splitAmountsUseCents
     && splitCashCents + splitUpiCents === totalCents
+  const upiAmount = paymentMethod === 'upi' ? total : paymentMethod === 'split' ? splitUpiCents / 100 : 0
+  const upiPaymentLink = upiId && upiAmount > 0 && (paymentMethod !== 'split' || splitPaymentValid)
+    ? `upi://pay?${new URLSearchParams({ pa: upiId, am: upiAmount.toFixed(2), cu: 'INR', tn: 'Store POS sale' })}`
+    : ''
+  const upiConfigMissing = (paymentMethod === 'upi' || (paymentMethod === 'split' && splitUpiCents > 0)) && !upiId
 
   async function completeSale() {
     setError('')
@@ -158,6 +165,26 @@ export default function Sale() {
                 ))}
               </div>
             ) : <p className="border border-dashed border-slate-300 p-8 text-center text-slate-500">Add items in Menu to start a sale.</p>}
+            {(paymentMethod === 'upi' || paymentMethod === 'split') && (
+              <div className="mt-8 flex justify-center">
+                <div className="w-full max-w-md rounded-lg border border-slate-200 bg-white p-6 text-center shadow-sm">
+                  {upiConfigMissing ? (
+                    <p role="alert" className="text-sm text-rose-700">Set VITE_UPI_ID in frontend/.env to generate a UPI QR code.</p>
+                  ) : !cart.length ? (
+                    <p></p>
+                  ) : upiPaymentLink ? (
+                    <>
+                      <p className="mb-4 text-lg font-semibold text-slate-800">Scan to pay {money(upiAmount)} via UPI</p>
+                      <QRCodeSVG value={upiPaymentLink} size={280} className="mx-auto h-auto max-w-full" />
+                      <p className="mt-4 break-all text-sm text-slate-600">{upiId}</p>
+                      <p className="mt-2 text-sm text-slate-500">Verify payment in your UPI app before saving the sale.</p>
+                    </>
+                  ) : (
+                    <p className="text-sm text-slate-500"></p>
+                  )}
+                </div>
+              </div>
+            )}
           </section>
 
           <aside className="h-fit border-t border-slate-200 pt-5 lg:border-l lg:border-t-0 lg:pl-6 lg:pt-0 print:hidden">
@@ -197,7 +224,7 @@ export default function Sale() {
                   : `Cash and UPI must add up to ${money(total)}.`}
               </p>
             </div>}
-            <button disabled={!cart.length || busy || (paymentMethod === 'split' && !splitPaymentValid)} onClick={() => completeSale()} className="mt-4 w-full rounded-md bg-terracotta-700 px-4 py-3 font-semibold text-white hover:bg-terracotta-800 disabled:cursor-not-allowed disabled:opacity-50">{busy ? 'Saving sale…' : 'Save & Print'}</button>
+            <button disabled={!cart.length || busy || upiConfigMissing || (paymentMethod === 'split' && !splitPaymentValid)} onClick={() => completeSale()} className="mt-4 w-full rounded-md bg-terracotta-700 px-4 py-3 font-semibold text-white hover:bg-terracotta-800 disabled:cursor-not-allowed disabled:opacity-50">{busy ? 'Saving sale…' : 'Save & Print'}</button>
           </aside>
         </div>
       )}
