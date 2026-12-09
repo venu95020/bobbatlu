@@ -190,6 +190,152 @@ router.post('/orders', async (request, response, next) => {
   }
 })
 
+router.put('/orders/:id', async (request, response, next) => {
+  const orderId = String(request.params.id)
+  const items = request.body.items
+  if (!/^\d+$/.test(orderId) || !Array.isArray(items) || !items.length) {
+    return response.status(422).json({ message: 'Invoice items are invalid.' })
+  }
+
+  const requestedItems = new Map()
+  const newItems = []
+  for (const item of items) {
+    const hasOrderItemId = item.orderItemId !== undefined && item.orderItemId !== null
+    const hasProductId = item.productId !== undefined && item.productId !== null
+    const itemId = String(item.orderItemId ?? '')
+    const productId = String(item.productId ?? '')
+    const quantity = Number(item.quantity)
+    if (hasOrderItemId === hasProductId || !Number.isInteger(quantity) || quantity < 1 || quantity > 999) {
+      return response.status(422).json({ message: 'Invoice items are invalid.' })
+    }
+    if (hasOrderItemId) {
+      if (!/^\d+$/.test(itemId) || requestedItems.has(itemId)) {
+        return response.status(422).json({ message: 'Invoice items are invalid.' })
+      }
+      requestedItems.set(itemId, quantity)
+    } else {
+      if (!/^\d+$/.test(productId)) {
+        return response.status(422).json({ message: 'Invoice items are invalid.' })
+      }
+      newItems.push({ productId, quantity })
+    }
+  }
+
+  const client = await pool.connect()
+  try {
+    await client.query('BEGIN')
+    const orderResult = await client.query('SELECT * FROM orders WHERE id = $1 FOR UPDATE', [orderId])
+    if (!orderResult.rowCount) {
+      await client.query('ROLLBACK')
+      return response.status(404).json({ message: 'Invoice not found.' })
+    }
+    const order = orderResult.rows[0]
+    if (order.payment_status !== 'paid') {
+      await client.query('ROLLBACK')
+      return response.status(409).json({ message: 'Only paid invoices can be edited.' })
+    }
+
+    const itemResult = await client.query('SELECT id, price FROM order_items WHERE order_id = $1 FOR UPDATE', [orderId])
+    const existingItemIds = new Set(itemResult.rows.map((item) => String(item.id)))
+    if ([...requestedItems.keys()].some((itemId) => !existingItemIds.has(itemId))) {
+      await client.query('ROLLBACK')
+      return response.status(422).json({ message: 'Invoice items have changed. Reload the report and try again.' })
+    }
+
+    const productIds = [...new Set(newItems.map((item) => item.productId))]
+    const productResult = productIds.length
+      ? await client.query('SELECT id, name, price FROM products WHERE is_active = TRUE AND id = ANY($1::bigint[])', [productIds])
+      : { rows: [] }
+    if (productResult.rows.length !== productIds.length) {
+      await client.query('ROLLBACK')
+      return response.status(422).json({ message: 'An added item is no longer available. Refresh the item list.' })
+    }
+    const productsById = new Map(productResult.rows.map((product) => [String(product.id), product]))
+
+    let totalCents = 0
+    for (const item of itemResult.rows) {
+      const quantity = requestedItems.get(String(item.id))
+      if (quantity === undefined) {
+        await client.query('DELETE FROM order_items WHERE id = $1', [item.id])
+        continue
+      }
+      const lineCents = Math.round(Number(item.price) * 100) * quantity
+      totalCents += lineCents
+      await client.query(
+        'UPDATE order_items SET qty = $1, line_total = $2, updated_at = NOW() WHERE id = $3',
+        [quantity, (lineCents / 100).toFixed(2), item.id],
+      )
+    }
+    for (const item of newItems) {
+      const product = productsById.get(item.productId)
+      const lineCents = Math.round(Number(product.price) * 100) * item.quantity
+      totalCents += lineCents
+      await client.query(
+        `INSERT INTO order_items (order_id, product_id, name, price, qty, line_total)
+         VALUES ($1, $2, $3, $4, $5, $6)`,
+        [orderId, product.id, product.name, product.price, item.quantity, (lineCents / 100).toFixed(2)],
+      )
+    }
+    if (totalCents <= 0) {
+      await client.query('ROLLBACK')
+      return response.status(422).json({ message: 'An invoice must contain at least one item.' })
+    }
+    if (order.payment_method === 'split' && totalCents < 2) {
+      await client.query('ROLLBACK')
+      return response.status(422).json({ message: 'A split-payment invoice total must be at least ₹0.02.' })
+    }
+
+    let cashCents = 0
+    let upiCents = 0
+    if (order.payment_method === 'cash') {
+      cashCents = totalCents
+    } else if (order.payment_method === 'upi') {
+      upiCents = totalCents
+    } else {
+      const previousTotalCents = Math.round(Number(order.total) * 100)
+      cashCents = Math.min(totalCents - 1, Math.max(1, Math.round(totalCents * Number(order.cash_amount) * 100 / previousTotalCents)))
+      upiCents = totalCents - cashCents
+    }
+
+    const updatedOrder = await client.query(
+      `UPDATE orders
+       SET subtotal = $1, tax = 0, total = $1, cash_amount = $2, upi_amount = $3, updated_at = NOW()
+       WHERE id = $4
+       RETURNING id, bill_no, created_at, payment_method, cash_amount, upi_amount, total, payment_status`,
+      [(totalCents / 100).toFixed(2), (cashCents / 100).toFixed(2), (upiCents / 100).toFixed(2), orderId],
+    )
+    await client.query('COMMIT')
+    return response.json(updatedOrder.rows[0])
+  } catch (error) {
+    await client.query('ROLLBACK').catch(() => {})
+    return next(error)
+  } finally {
+    client.release()
+  }
+})
+
+router.post('/orders/:id/cancel', async (request, response, next) => {
+  try {
+    const orderId = String(request.params.id)
+    if (!/^\d+$/.test(orderId)) {
+      return response.status(422).json({ message: 'Invalid invoice ID.' })
+    }
+    const result = await pool.query(
+      `UPDATE orders
+       SET payment_status = 'cancelled', updated_at = NOW()
+       WHERE id = $1 AND payment_status = 'paid'
+       RETURNING id, payment_status`,
+      [orderId],
+    )
+    if (!result.rowCount) {
+      return response.status(409).json({ message: 'Invoice is not available to cancel.' })
+    }
+    return response.json(result.rows[0])
+  } catch (error) {
+    return next(error)
+  }
+})
+
 router.get('/reports', async (request, response, next) => {
   try {
     const { from, to } = request.query
@@ -235,10 +381,13 @@ router.get('/reports', async (request, response, next) => {
     )
     const billsResult = await pool.query(
       `SELECT orders.id, orders.bill_no, orders.created_at, orders.payment_method,
-              orders.cash_amount, orders.upi_amount, orders.total,
+              orders.cash_amount, orders.upi_amount, orders.total, orders.payment_status,
               COALESCE(
                 json_agg(json_build_object(
+                  'orderItemId', order_items.id,
+                  'productId', order_items.product_id,
                   'name', order_items.name,
+                  'price', order_items.price,
                   'quantity', order_items.qty,
                   'lineTotal', order_items.line_total
                 ) ORDER BY order_items.id) FILTER (WHERE order_items.id IS NOT NULL),
@@ -246,7 +395,7 @@ router.get('/reports', async (request, response, next) => {
               ) AS items
        FROM orders
        LEFT JOIN order_items ON order_items.order_id = orders.id
-       WHERE orders.payment_status = 'paid'
+      WHERE orders.payment_status IN ('paid', 'cancelled')
          AND orders.created_at >= ($1::date::timestamp AT TIME ZONE 'Asia/Kolkata')
          AND orders.created_at < (($2::date + INTERVAL '1 day')::timestamp AT TIME ZONE 'Asia/Kolkata')
        GROUP BY orders.id

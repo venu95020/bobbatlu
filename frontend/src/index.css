@@ -4,6 +4,24 @@
 
 .receipt {
 	width: 100%;
+	position: relative;
+	isolation: isolate;
+}
+
+.receipt::before {
+	content: 'SAMRUDDHI';
+	position: absolute;
+	top: 50%;
+	left: 50%;
+	z-index: -1;
+	transform: translate(-50%, -50%) rotate(-25deg);
+	color: #c2410c;
+	opacity: 0.1;
+	font-size: 26pt;
+	font-weight: 700;
+	letter-spacing: 0.12em;
+	white-space: nowrap;
+	pointer-events: none;
 }
 
 .receipt-header {
@@ -92,7 +110,8 @@
 	#root,
 	.app-shell,
 	.app-main,
-	.sale-page {
+	.sale-page,
+	.reports-page {
 		display: block !important;
 		width: 80mm !important;
 		min-width: 0 !important;
